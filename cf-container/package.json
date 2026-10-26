@@ -6,7 +6,8 @@
     "deploy": "wrangler deploy",
     "dev": "wrangler dev",
     "typecheck": "tsc --noEmit",
-    "cf-typegen": "wrangler types"
+    "cf-typegen": "wrangler types",
+    "test": "npx -y tsx --test src/gate.test.ts"
   },
   "dependencies": {
     "@cloudflare/containers": "^0.3.7"

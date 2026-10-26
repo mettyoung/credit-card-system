@@ -1,4 +1,5 @@
 import { Container, getContainer } from "@cloudflare/containers";
+import { gate, isS3Request } from "./gate";
 
 /**
  * Front door for creditcardapplication.mettyoung.com.
@@ -8,8 +9,11 @@ import { Container, getContainer } from "@cloudflare/containers";
  * database lives on that instance's (ephemeral) disk, so a second instance would be a second, empty database.
  *
  * Routing:
- *   - S3-signed requests (presigned browser uploads, and the app's own S3 calls once PUBLIC_URL is set) -> :9000
+ *   - junk (scanner paths / scanner user agents / anything not an app route) -> 403/404 at the edge, WITHOUT
+ *     touching the container, so bot traffic no longer resets sleepAfter (see gate.ts)
+ *   - S3-signed requests to the bucket (presigned browser uploads) -> :9000
  *   - everything else -> :8080
+ * The app's own S3 calls stay inside the container (http://127.0.0.1:9000); only presigned URLs use PUBLIC_URL.
  */
 
 export interface Env {
@@ -34,7 +38,7 @@ export class CreditCardContainer extends Container<Env> {
   // Stop after 30 min with no requests. Stopping WIPES the disk (Postgres + MinIO data). Raise it to keep data
   // longer (you pay for the running time), or lower it to save money if losing data is acceptable.
   sleepAfter = "30m";
-  enableInternet = true; // needed for the app's S3 calls to the public endpoint when PUBLIC_URL is set
+  enableInternet = true; // the app's S3 calls are now internal (127.0.0.1:9000); kept on for outbound vendor calls
 
   private appReady = false;
   private starting: Promise<void> | null = null;
@@ -104,16 +108,12 @@ async function sha256(text: string): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** Requests signed for S3 (header or presigned query), or addressed to the bucket path-style. */
-function isS3Request(request: Request, bucket: string): boolean {
-  const url = new URL(request.url);
-  if ((request.headers.get("authorization") ?? "").startsWith("AWS4-HMAC-SHA256")) return true;
-  if (url.searchParams.has("X-Amz-Signature") || url.searchParams.has("X-Amz-Algorithm")) return true;
-  return url.pathname === `/${bucket}` || url.pathname.startsWith(`/${bucket}/`);
-}
-
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const verdict = gate(request, env.MINIO_BUCKET ?? "credit-card-documents");
+    if (!verdict.allow) {
+      return new Response("Not found\n", { status: verdict.status, headers: { "content-type": "text/plain", "x-blocked": verdict.reason } });
+    }
     return getContainer(env.CREDITCARD, "singleton").fetch(request);
   },
 } satisfies ExportedHandler<Env>;

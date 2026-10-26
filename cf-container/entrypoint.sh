@@ -27,10 +27,12 @@ export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:5432/${POSTGRES_DB}"
 export SPRING_DATASOURCE_USERNAME="${POSTGRES_USER}"
 export SPRING_DATASOURCE_PASSWORD="${POSTGRES_PASSWORD}"
 export SPRING_FLYWAY_ENABLED=false            # bootstrap.sh owns migrations; Hibernate still validates
-# Object store. Presigned upload URLs are built from this endpoint, so for browser uploads it must be the public
-# origin (PUBLIC_URL, e.g. https://creditcardapplication.mettyoung.com); the Worker routes S3-signed requests on
-# that origin to MinIO. Without PUBLIC_URL everything works except browser uploads.
-export APP_STORAGE_ENDPOINT="${PUBLIC_URL:-http://127.0.0.1:9000}"
+# Object store. The app's own S3 calls go straight to MinIO on loopback: going via PUBLIC_URL would leave the
+# container, come back through the Worker and keep the container awake. Only pre-signed URLs handed to browsers use
+# the public origin (PUBLIC_URL); the Worker routes those S3-signed requests to MinIO. Without PUBLIC_URL
+# everything works except browser uploads.
+export APP_STORAGE_ENDPOINT="http://127.0.0.1:9000"
+export APP_STORAGE_PUBLIC_ENDPOINT="${PUBLIC_URL:-}"
 export APP_STORAGE_BUCKET="${MINIO_BUCKET}"
 export APP_STORAGE_ACCESS_KEY="${MINIO_ROOT_USER}"
 export APP_STORAGE_SECRET_KEY="${MINIO_ROOT_PASSWORD}"
