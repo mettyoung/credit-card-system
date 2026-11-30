@@ -1,5 +1,6 @@
 import { Container, getContainer } from "@cloudflare/containers";
-import { gate, isS3Request } from "./gate";
+import { gate, isS3Request, isStaticAsset } from "./gate";
+import { idleExpired, parseDurationMs } from "./idle";
 
 /**
  * Front door for creditcardapplication.mettyoung.com.
@@ -9,8 +10,10 @@ import { gate, isS3Request } from "./gate";
  * database lives on that instance's (ephemeral) disk, so a second instance would be a second, empty database.
  *
  * Routing:
- *   - junk (scanner paths / scanner user agents / anything not an app route) -> 403/404 at the edge, WITHOUT
- *     touching the container, so bot traffic no longer resets sleepAfter (see gate.ts)
+ *   - junk (scanner paths / scanner user agents / unused methods / anything not an app route) -> 403/404/405 at
+ *     the edge, WITHOUT touching the container, so bot traffic no longer resets sleepAfter (see gate.ts)
+ *   - the static front end (/, index.html, app.js, api.js, styles.css) -> Workers Static Assets, no container: a bot
+ *     (or a person) loading the home page no longer boots a 4 GiB container; the first API call does
  *   - S3-signed requests to the bucket (presigned browser uploads) -> :9000
  *   - everything else -> :8080
  * The app's own S3 calls stay inside the container (http://127.0.0.1:9000); only presigned URLs use PUBLIC_URL.
@@ -18,6 +21,7 @@ import { gate, isS3Request } from "./gate";
 
 export interface Env {
   CREDITCARD: DurableObjectNamespace<CreditCardContainer>;
+  ASSETS: Fetcher;                  // Workers Static Assets: ../src/main/resources/static
   PUBLIC_URL?: string;              // var: https://creditcardapplication.mettyoung.com (enables browser uploads)
   MINIO_BUCKET?: string;            // var
   APP_UI_TIMELINE_ENABLED?: string; // var
@@ -42,6 +46,9 @@ export class CreditCardContainer extends Container<Env> {
 
   private appReady = false;
   private starting: Promise<void> | null = null;
+  // When the last request arrived. The container sleeps sleepAfter after this, even if the library still counts a
+  // request as in flight (see idle.ts for why that count can get stuck).
+  private lastRequestAt = Date.now();
 
   constructor(ctx: DurableObjectState<{}>, env: Env) {
     super(ctx, env);
@@ -51,6 +58,10 @@ export class CreditCardContainer extends Container<Env> {
       if (typeof value === "string" && value.length > 0) vars[key] = value;
     }
     this.envVars = vars;
+    // The library's own check (private in its types, so replaced on the instance) never expires while its in-flight
+    // count is above zero, and that count can stick at 1 forever. Use "no new request for sleepAfter" instead.
+    (this as unknown as { isActivityExpired: () => boolean }).isActivityExpired = () =>
+      idleExpired(this.lastRequestAt, Date.now(), parseDurationMs(this.sleepAfter));
   }
 
   override onStart(): void {
@@ -67,6 +78,7 @@ export class CreditCardContainer extends Container<Env> {
   }
 
   override async fetch(request: Request): Promise<Response> {
+    this.lastRequestAt = Date.now();
     const port = isS3Request(request, this.env.MINIO_BUCKET ?? "credit-card-documents") ? S3_PORT : APP_PORT;
     if (port === APP_PORT && !this.appReady) {
       try {
@@ -114,6 +126,7 @@ export default {
     if (!verdict.allow) {
       return new Response("Not found\n", { status: verdict.status, headers: { "content-type": "text/plain", "x-blocked": verdict.reason } });
     }
+    if (isStaticAsset(request)) return env.ASSETS.fetch(request);
     return getContainer(env.CREDITCARD, "singleton").fetch(request);
   },
 } satisfies ExportedHandler<Env>;

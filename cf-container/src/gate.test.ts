@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { gate } from "./gate.ts";
+import { gate, isStaticAsset } from "./gate.ts";
 
 const B = "credit-card-documents";
 const req = (path: string, init: RequestInit & { ua?: string } = {}) => {
@@ -14,7 +14,7 @@ test("real app routes pass", () => {
   for (const p of ["/", "/index.html", "/app.js", "/api.js", "/styles.css", "/architecture/decision-loop.html",
     "/architecture/c4-model.html", "/v1/applications", "/v1/applications/0192-abc", "/v1/applications/x/submit",
     "/v1/applications/x/documents", "/v1/applications/x/documents/y/complete", "/v1/applications/x/timeline",
-    "/v1/review/applications", "/v1/review/applications/x/decision", "/webhooks/idv", "/?utm=1"]) {
+    "/v1/review/applications", "/v1/review/applications/x/decision", "/?utm=1"]) {
     assert.ok(allowed(req(p)), p);
   }
 });
@@ -46,4 +46,46 @@ test("scanner user agents are blocked even on real routes", () => {
 
 test("empty user agent is not blocked (webhooks/health checks may omit it)", () => {
   assert.ok(allowed(new Request("https://x/webhooks/idv", { method: "POST" })));
+});
+
+test("scanner paths seen in November are blocked with 404", () => {
+  for (const p of ["/.env", "/.env.local", "/.env.production", "/api/.env", "/backend/.env", "/.git/config", "/.git/HEAD",
+    "/.aws/credentials", "/.aws/config", "/phpinfo.php", "/info.php", "/wp-config.php", "/wp-config.php.bak",
+    "/wp-content/plugins/x/readme.txt", "/xmlrpc.php", "/config.json", "/.DS_Store", "/server-status", "/.vscode/sftp.json",
+    "/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php", "/login.asp", "/admin.aspx", "/test.jsp", "/cgi-bin/test.cgi",
+    "/v1/../.env", "/v1/applications/.git/config", "/api/v1/users", "/swagger-ui.html", "/actuator/env"]) {
+    const r = gate(req(p), B);
+    assert.equal(r.allow, false, p);
+    if (!r.allow) assert.equal(r.status, 404, p);
+  }
+});
+
+test("methods the app does not use are refused (405) on real routes", () => {
+  for (const [p, m] of [["/", "POST"], ["/", "PUT"], ["/", "DELETE"], ["/", "OPTIONS"], ["/", "PROPFIND"],
+    ["/index.html", "PROPPATCH"], ["/v1/applications", "PUT"], ["/v1/applications/x", "DELETE"], ["/v1/applications", "OPTIONS"],
+    ["/webhooks/idv", "GET"], ["/architecture/c4-model.html", "POST"]] as const) {
+    const r = gate(req(p, { method: m }), B);
+    assert.equal(r.allow, false, `${m} ${p}`);
+    if (!r.allow) assert.equal(r.status, 405, `${m} ${p}`);
+  }
+});
+
+test("methods the app does use pass", () => {
+  for (const [p, m] of [["/", "GET"], ["/", "HEAD"], ["/app.js", "GET"], ["/v1/applications", "POST"],
+    ["/v1/applications", "GET"], ["/v1/applications/x", "PATCH"], ["/v1/applications/x/submit", "POST"],
+    ["/v1/applications/x/documents", "POST"], ["/v1/applications/x/documents/y/complete", "POST"],
+    ["/v1/review/applications/x/decision", "POST"], ["/webhooks/idv", "POST"]] as const) {
+    assert.ok(allowed(req(p, { method: m })), `${m} ${p}`);
+  }
+});
+
+test("the static front end is served from assets, everything else from the container", () => {
+  for (const p of ["/", "/index.html", "/app.js", "/api.js", "/styles.css", "/?utm=1"]) {
+    assert.ok(isStaticAsset(req(p)), p);
+    assert.ok(isStaticAsset(req(p, { method: "HEAD" })), "HEAD " + p);
+  }
+  for (const p of ["/v1/applications", "/webhooks/idv", "/architecture/c4-model.html", "/favicon.ico", "/.env"]) {
+    assert.ok(!isStaticAsset(req(p)), p);
+  }
+  assert.ok(!isStaticAsset(req("/", { method: "POST" })));
 });

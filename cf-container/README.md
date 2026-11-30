@@ -37,6 +37,20 @@ demo; it is **not** fine for real applicant data. Options if you need persistenc
 
 Also: only `max_instances: 1`. Never raise it — a second instance would be a second, separate, empty database.
 
+## What keeps the container (and the bill) down
+
+The container is billed for every second it runs (standard-1: 4 GiB), so the Worker keeps it asleep unless the
+app is actually used:
+
+- **Gate** (`src/gate.ts`): only the app's own paths and methods reach it; scanner paths (`/.env`, `*.php`, `/.git`,
+  ...), unused methods and scanner user agents get a 404/405/403 from the Worker.
+- **Static front end from the edge**: `/`, `index.html`, `app.js`, `api.js`, `styles.css` are Workers Static Assets
+  (`assets` in `wrangler.jsonc`, served from `../src/main/resources/static`). Loading the page does not start the
+  container; the first API call does.
+- **Sleep that cannot get stuck** (`src/idle.ts`): the container stops 30 min after the last *new* request. The
+  library's own rule waits for in-flight requests to reach zero, and a client that disconnects during a cold start
+  leaves one stuck forever; in November 2026 that kept it awake ~20 h a day.
+
 ## Requirements
 
 - **Workers Paid plan** ($5/month minimum) — Containers are not available on the free plan. Usage beyond the

@@ -7,10 +7,15 @@
  * denylist of scanner user agents is applied on top, even for allowed paths.
  */
 
-export type GateResult = { allow: true } | { allow: false; status: 403 | 404; reason: string };
+export type GateResult = { allow: true } | { allow: false; status: 403 | 404 | 405; reason: string };
 
-// Static files Spring serves from src/main/resources/static (+ the architecture pages copied in by build.gradle).
-const STATIC_PATHS = new Set(["/", "/index.html", "/app.js", "/api.js", "/styles.css"]);
+// Static files from src/main/resources/static. The Worker serves these from Workers Static Assets (wrangler.jsonc
+// "assets"), so loading the page never starts the container; only real API calls do.
+export const STATIC_PATHS: ReadonlySet<string> = new Set(["/", "/index.html", "/app.js", "/api.js", "/styles.css"]);
+// HTTP methods the app uses, per kind of path. Anything else (PROPFIND, CONNECT, TRACE, DELETE, ...) is junk.
+const PAGE_METHODS = new Set(["GET", "HEAD"]);
+const API_METHODS = new Set(["GET", "HEAD", "POST", "PATCH"]); // the controllers' @Get/@Post/@PatchMapping
+const WEBHOOK_METHODS = new Set(["POST"]);
 // Architecture pages: /architecture/<name>.html (names are in build.gradle's architecturePages).
 const ARCHITECTURE_PAGE = /^\/architecture\/[a-z0-9-]+\.html$/;
 // REST API (ApplicationController, DocumentController, ReviewController, TimelineController) and the Onfido webhook.
@@ -32,7 +37,21 @@ export function gate(request: Request, bucket: string): GateResult {
   // S3 traffic (presigned browser PUTs to /<bucket>/...) goes to MinIO; only signed requests to the bucket path.
   if (isS3Request(request, bucket)) return { allow: true };
 
-  return isAppPath(url.pathname) ? { allow: true } : { allow: false, status: 404, reason: "unknown-path" };
+  if (!isAppPath(url.pathname)) return { allow: false, status: 404, reason: "unknown-path" };
+  return allowedMethods(url.pathname).has(request.method)
+    ? { allow: true }
+    : { allow: false, status: 405, reason: "method" };
+}
+
+function allowedMethods(pathname: string): ReadonlySet<string> {
+  if (pathname === "/webhooks/idv") return WEBHOOK_METHODS;
+  if (pathname.startsWith("/v1/")) return API_METHODS;
+  return PAGE_METHODS;
+}
+
+/** True when the request is for the static front end, which the Worker serves from assets without the container. */
+export function isStaticAsset(request: Request): boolean {
+  return PAGE_METHODS.has(request.method) && STATIC_PATHS.has(new URL(request.url).pathname);
 }
 
 export function isAppPath(pathname: string): boolean {

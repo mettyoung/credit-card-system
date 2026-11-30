@@ -12,6 +12,14 @@
   ],
   "workers_dev": false, // workers.dev URL disabled; only the custom domain serves traffic
 
+  // The static front end is served by the Worker from these files, so loading the page never starts the container.
+  // run_worker_first: every request still goes through the gate in src/index.ts, which decides what is an asset.
+  "assets": {
+    "directory": "../src/main/resources/static",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+
   "containers": [
     {
       "class_name": "CreditCardContainer",
