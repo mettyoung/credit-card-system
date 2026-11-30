@@ -16,6 +16,18 @@ export function idleExpired(lastRequestAt: number, now: number, sleepAfterMs: nu
   return now - lastRequestAt >= sleepAfterMs;
 }
 
+/**
+ * Whether to tell the library the container has expired now. Once told, it calls stop() and returns, but the
+ * container takes seconds to exit and the library re-runs its alarm immediately, so answering "expired" every time
+ * spins the alarm (~150 invocations in 6 s on 30 Nov). Answer "expired" at most once per `resignalMs`; in between,
+ * the library just waits for its next alarm (<= 3 min), by which time the container has normally stopped.
+ */
+export function shouldSignalStop(
+  lastRequestAt: number, lastSignalAt: number, now: number, sleepAfterMs: number, resignalMs = 60_000,
+): boolean {
+  return idleExpired(lastRequestAt, now, sleepAfterMs) && now - lastSignalAt >= resignalMs;
+}
+
 /** "30m" / "2h" / "45s" / plain seconds -> milliseconds (the same forms sleepAfter accepts). */
 export function parseDurationMs(value: string | number): number {
   if (typeof value === "number") return value * 1000;

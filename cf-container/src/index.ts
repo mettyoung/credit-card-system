@@ -1,6 +1,6 @@
 import { Container, getContainer } from "@cloudflare/containers";
 import { gate, isS3Request, isStaticAsset } from "./gate";
-import { idleExpired, parseDurationMs } from "./idle";
+import { parseDurationMs, shouldSignalStop } from "./idle";
 
 /**
  * Front door for creditcardapplication.mettyoung.com.
@@ -49,6 +49,7 @@ export class CreditCardContainer extends Container<Env> {
   // When the last request arrived. The container sleeps sleepAfter after this, even if the library still counts a
   // request as in flight (see idle.ts for why that count can get stuck).
   private lastRequestAt = Date.now();
+  private lastStopSignalAt = 0;
 
   constructor(ctx: DurableObjectState<{}>, env: Env) {
     super(ctx, env);
@@ -60,8 +61,12 @@ export class CreditCardContainer extends Container<Env> {
     this.envVars = vars;
     // The library's own check (private in its types, so replaced on the instance) never expires while its in-flight
     // count is above zero, and that count can stick at 1 forever. Use "no new request for sleepAfter" instead.
-    (this as unknown as { isActivityExpired: () => boolean }).isActivityExpired = () =>
-      idleExpired(this.lastRequestAt, Date.now(), parseDurationMs(this.sleepAfter));
+    (this as unknown as { isActivityExpired: () => boolean }).isActivityExpired = () => {
+      const now = Date.now();
+      if (!shouldSignalStop(this.lastRequestAt, this.lastStopSignalAt, now, parseDurationMs(this.sleepAfter))) return false;
+      this.lastStopSignalAt = now;
+      return true;
+    };
   }
 
   override onStart(): void {
